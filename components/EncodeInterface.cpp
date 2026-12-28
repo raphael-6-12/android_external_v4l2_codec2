@@ -886,7 +886,8 @@ EncoderConfig EncodeInterface::getEncoderConfig() const {
     c.colorMatrix = mColorAspects->matrix;
     c.lowLatency = mLowLatency->value;
     if (mOperatingRate->value > 0.f) c.operatingRate = mOperatingRate->value;
-    c.priority = mPriority->value;
+    // Codec2 inverts MediaFormat's priority: 0 is real time, negative is best effort.
+    c.priority = mPriority->value < 0 ? 1 : 0;
     if (mSlice && mSlice->spacing > 0) {
         // QTI semantics: spacing in macroblocks for H.264 and in CTUs for HEVC; MB mode both.
         c.sliceMode = 1;
