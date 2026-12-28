@@ -13,6 +13,7 @@
 #include <C2Buffer.h>
 #include <ui/Size.h>
 
+#include <v4l2_codec2/components/UbwcConverter.h>
 #include <v4l2_codec2/components/VideoEncoder.h>
 
 namespace android {
@@ -22,7 +23,8 @@ namespace android {
 //
 // A frame that is already laid out that way goes to the device as it is. Anything else - NV12 with
 // another stride or chroma offset, NV21, planar YUV 4:2:0, RGBA/RGBX/BGRA - is copied or converted
-// with libyuv into one of a ring of staging buffers, one per device input buffer.
+// with libyuv into one of a ring of staging buffers, one per device input buffer. Compressed
+// (UBWC) RGBA, which the device cannot take, is converted on the GPU (UbwcConverter).
 class EncodeInputConverter {
 public:
     enum class Path {
@@ -33,6 +35,7 @@ public:
         YV12,     // planar to semi-planar (V before U)
         ABGR,     // RGBA/RGBX bytes, BT.601 limited range
         ARGB,     // BGRA bytes
+        UBWC_RGBA,  // compressed RGBA/RGBX, BT.601 limited range, on the GPU
     };
 
     // A frame as the device should read it.
@@ -47,6 +50,8 @@ public:
 
     // Whether |block| is a UBWC (compressed) YUV gralloc buffer, which the CPU cannot read.
     static bool isUbwc(const C2ConstGraphicBlock& block);
+    // Whether |block| is a UBWC RGBA/RGBX gralloc buffer, which only the GPU can read.
+    static bool isUbwcRgba(const C2ConstGraphicBlock& block);
 
     // Chooses the path from the first input block. Returns false if the format is not handled.
     bool choosePath(const C2ConstGraphicBlock& block);
@@ -80,6 +85,7 @@ private:
     const ui::Size mVisibleSize;
     const size_t mBufferCount;
     Path mPath = Path::DIRECT;
+    std::shared_ptr<UbwcConverter> mGpu;  // the UBWC_RGBA path's converter
     uint32_t mDirectOffset = 0;
     std::vector<Slot> mSlots;
 };

@@ -42,6 +42,9 @@ struct UbwcConverter::Api {
 
 namespace {
 
+// libC2D2 has one GPU queue for the process.
+std::mutex gBlitLock;
+
 // A gralloc buffer mapped for the blit: C2D needs host and GPU addresses of
 // every plane.
 class MappedBuffer {
@@ -296,9 +299,7 @@ bool UbwcConverter::targetLayout(C2GraphicBlock& dst, uint32_t* format, size_t o
 
 bool UbwcConverter::convert(const C2ConstGraphicBlock& src, bool tenBit, bool interlaced,
                             bool bob, C2GraphicBlock& dst) {
-    // libC2D2 has one GPU queue for the process.
-    static std::mutex sLock;
-    std::lock_guard<std::mutex> lock(sLock);
+    std::lock_guard<std::mutex> lock(gBlitLock);
     const uint32_t width = src.width();
     const uint32_t height = src.height();
     if (dst.width() < width || dst.height() < height) {
@@ -441,6 +442,101 @@ bool UbwcConverter::convert(const C2ConstGraphicBlock& src, bool tenBit, bool in
         if (srcId) mApi->destroySurface(srcId);
     }
 
+    mApi->unmapAddr(dstGpu);
+    mApi->unmapAddr(srcGpu);
+    return ok;
+}
+
+bool UbwcConverter::convertRgba(const C2ConstGraphicBlock& src, int dstFd, uint8_t* dst,
+                                size_t dstSize, uint32_t stride, uint32_t scanlines) {
+    std::lock_guard<std::mutex> lock(gBlitLock);
+    const uint32_t width = src.width();
+    const uint32_t height = src.height();
+    if (stride < width || scanlines < height ||
+        static_cast<size_t>(stride) * scanlines * 3 / 2 > dstSize) {
+        ALOGE("NV12 target (stride %u, %u scanlines, %zu bytes) too small for %ux%u", stride,
+              scanlines, dstSize, width, height);
+        return false;
+    }
+    // The row pitch is the width gralloc aligned the buffer to.
+    native_handle_t* raw = UnwrapNativeCodec2GrallocHandle(src.handle());
+    if (raw == nullptr) return false;
+    int alignedWidth = 0;
+    if (private_handle_t::validate(raw) == 0) {
+        alignedWidth = reinterpret_cast<const private_handle_t*>(raw)->width;
+    }
+    native_handle_delete(raw);
+    if (alignedWidth < static_cast<int>(width)) {
+        ALOGE("UBWC RGBA source of aligned width %d for a %u-wide frame", alignedWidth, width);
+        return false;
+    }
+
+    MappedBuffer srcBuf(src.handle(), PROT_READ);
+    if (!srcBuf.valid()) {
+        ALOGE("Cannot map the UBWC RGBA source");
+        return false;
+    }
+    void* srcGpu = nullptr;
+    void* dstGpu = nullptr;
+    if (mApi->mapAddr(srcBuf.fd(), srcBuf.base(), srcBuf.size(), 0, 0, &srcGpu) !=
+                C2D_STATUS_OK ||
+        mApi->mapAddr(dstFd, dst, dstSize, 0, 0, &dstGpu) != C2D_STATUS_OK) {
+        ALOGE("c2dMapAddr failed");
+        if (srcGpu) mApi->unmapAddr(srcGpu);
+        return false;
+    }
+    const size_t chroma = static_cast<size_t>(stride) * scanlines;
+
+    // C2D 8888_RGBA with SWAP_ENDIANNESS: bytes R,G,B,A, as gralloc's RGBA_8888.
+    C2D_RGB_SURFACE_DEF srcDef = {};
+    srcDef.format = C2D_COLOR_FORMAT_8888_RGBA | C2D_FORMAT_SWAP_ENDIANNESS |
+                    C2D_FORMAT_DISABLE_ALPHA | C2D_FORMAT_UBWC_COMPRESSED;
+    srcDef.width = width;
+    srcDef.height = height;
+    srcDef.buffer = srcBuf.base();
+    srcDef.phys = srcGpu;
+    srcDef.stride = alignedWidth * 4;
+
+    C2D_YUV_SURFACE_DEF dstDef = {};
+    dstDef.format = C2D_COLOR_FORMAT_420_NV12;
+    dstDef.width = width;
+    dstDef.height = height;
+    dstDef.plane0 = dst;
+    dstDef.phys0 = dstGpu;
+    dstDef.stride0 = stride;
+    dstDef.plane1 = dst + chroma;
+    dstDef.phys1 = static_cast<uint8_t*>(dstGpu) + chroma;
+    dstDef.stride1 = stride;
+
+    bool ok = false;
+    uint32 srcId = 0, dstId = 0;
+    if (mApi->createSurface(&srcId, C2D_SOURCE,
+                            static_cast<C2D_SURFACE_TYPE>(C2D_SURFACE_RGB_HOST |
+                                                          C2D_SURFACE_WITH_PHYS),
+                            &srcDef) != C2D_STATUS_OK ||
+        mApi->createSurface(&dstId, C2D_TARGET,
+                            static_cast<C2D_SURFACE_TYPE>(C2D_SURFACE_YUV_HOST |
+                                                          C2D_SURFACE_WITH_PHYS),
+                            &dstDef) != C2D_STATUS_OK) {
+        ALOGE("c2dCreateSurface failed");
+    } else {
+        C2D_OBJECT object = {};
+        object.surface_id = srcId;
+        object.config_mask = C2D_SOURCE_RECT_BIT | C2D_TARGET_RECT_BIT | C2D_NO_BILINEAR_BIT |
+                             C2D_NO_ANTIALIASING_BIT | C2D_ALPHA_BLEND_NONE;
+        object.source_rect.width = width << 16;
+        object.source_rect.height = height << 16;
+        object.target_rect.width = width << 16;
+        object.target_rect.height = height << 16;
+        if (mApi->draw(dstId, C2D_TARGET_ROTATE_0, nullptr, 0, 0, &object, 1) != C2D_STATUS_OK) {
+            ALOGE("c2dDraw failed (%ux%u UBWC RGBA)", width, height);
+        } else {
+            mApi->finish(dstId);
+            ok = true;
+        }
+    }
+    if (dstId) mApi->destroySurface(dstId);
+    if (srcId) mApi->destroySurface(srcId);
     mApi->unmapAddr(dstGpu);
     mApi->unmapAddr(srcGpu);
     return ok;

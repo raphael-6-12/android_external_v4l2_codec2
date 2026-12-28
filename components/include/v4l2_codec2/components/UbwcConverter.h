@@ -32,6 +32,13 @@ public:
     bool convert(const C2ConstGraphicBlock& src, bool tenBit, bool interlaced, bool bob,
                  C2GraphicBlock& dst);
 
+    // Converts a UBWC RGBA/RGBX frame - what Adreno renders into a video encoder's input
+    // Surface when nothing reads it with the CPU - to BT.601 limited-range NV12, the alpha
+    // ignored. |dst| is a CPU mapping of the first |dstSize| bytes of dma-buf |dstFd|: luma
+    // rows |stride| bytes apart, the chroma plane from |stride| * |scanlines|.
+    bool convertRgba(const C2ConstGraphicBlock& src, int dstFd, uint8_t* dst, size_t dstSize,
+                     uint32_t stride, uint32_t scanlines);
+
     // Whether |dst| holds RGB pixels: no YUV frame can be copied into it.
     static bool IsRgbTarget(const C2GraphicBlock& dst);
 

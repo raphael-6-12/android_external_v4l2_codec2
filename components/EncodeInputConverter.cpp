@@ -41,6 +41,8 @@ const char* pathName(EncodeInputConverter::Path path) {
         return "RGBA to NV12";
     case EncodeInputConverter::Path::ARGB:
         return "BGRA to NV12";
+    case EncodeInputConverter::Path::UBWC_RGBA:
+        return "UBWC RGBA to NV12 on the GPU";
     }
     return "?";
 }
@@ -81,6 +83,22 @@ bool EncodeInputConverter::isUbwc(const C2ConstGraphicBlock& block) {
     return ubwc;
 }
 
+// static
+bool EncodeInputConverter::isUbwcRgba(const C2ConstGraphicBlock& block) {
+    native_handle_t* handle = UnwrapNativeCodec2GrallocHandle(block.handle());
+    if (handle == nullptr) return false;
+    bool ubwcRgba = false;
+    if (private_handle_t::validate(handle) == 0) {
+        const auto* ph = reinterpret_cast<const private_handle_t*>(handle);
+        ubwcRgba = (ph->format == HAL_PIXEL_FORMAT_RGBA_8888 ||
+                    ph->format == HAL_PIXEL_FORMAT_RGBX_8888) &&
+                   (ph->flags & (private_handle_t::PRIV_FLAGS_UBWC_ALIGNED |
+                                 private_handle_t::PRIV_FLAGS_UBWC_ALIGNED_PI));
+    }
+    native_handle_delete(handle);
+    return ubwcRgba;
+}
+
 bool EncodeInputConverter::choosePath(const C2ConstGraphicBlock& block) {
     if (mLayout.ubwc) {
         // The device reads the compressed frame as it is: it must be the size it expects.
@@ -96,6 +114,20 @@ bool EncodeInputConverter::choosePath(const C2ConstGraphicBlock& block) {
         mDirectOffset = 0;
         ALOGI("input %ux%u UBWC NV12 -> DIRECT", mVisibleSize.width, mVisibleSize.height);
         return true;
+    }
+    if (isUbwcRgba(block)) {
+        // Adreno compresses what it renders into the input Surface when the consumer does not
+        // read it with the CPU (slow motion needs that), and Venus takes no compressed RGBA:
+        // the GPU decompresses and converts it.
+        mGpu = UbwcConverter::Get();
+        if (!mGpu) {
+            ALOGE("UBWC RGBA input needs the GPU converter (libC2D2)");
+            return false;
+        }
+        UbwcConverter::Warm(/*wait=*/true);
+        mPath = Path::UBWC_RGBA;
+        ALOGI("input %ux%u -> %s", mVisibleSize.width, mVisibleSize.height, pathName(mPath));
+        return allocateStaging();
     }
     const uint32_t w = mVisibleSize.width;
     const uint32_t h = mVisibleSize.height;
@@ -210,6 +242,17 @@ c2_status_t EncodeInputConverter::prepare(const C2ConstGraphicBlock& block, uint
     }
     for (Slot& slot : mSlots) {
         if (slot.index) continue;
+        if (mPath == Path::UBWC_RGBA) {
+            // libC2D2 does the cache maintenance around the GPU's writes.
+            if (!mGpu->convertRgba(block, slot.fd, slot.view->data(), mLayout.sizeImage,
+                                   mLayout.stride, mLayout.scanlines)) {
+                return C2_CORRUPTED;
+            }
+            slot.index = index;
+            frame->fd = slot.fd;
+            frame->offset = 0;
+            return C2_OK;
+        }
         dmaBufSync(slot.fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
         c2_status_t status = convert(block, slot.view->data());
         dmaBufSync(slot.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
@@ -284,6 +327,7 @@ c2_status_t EncodeInputConverter::convert(const C2ConstGraphicBlock& block, uint
         break;
     }
     case Path::DIRECT:
+    case Path::UBWC_RGBA:
         return C2_CORRUPTED;
     }
     if (rc != 0) {
