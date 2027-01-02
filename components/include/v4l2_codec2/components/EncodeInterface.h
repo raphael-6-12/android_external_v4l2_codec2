@@ -168,6 +168,8 @@ protected:
 
     // The kind of the component; should be C2Component::KIND_ENCODER.
     std::shared_ptr<C2ComponentKindSetting> mKind;
+    // The domain of the component; DOMAIN_IMAGE for HEIC, DOMAIN_VIDEO otherwise.
+    std::shared_ptr<C2ComponentDomainSetting> mDomain;
     // The input format kind; should be C2FormatVideo.
     std::shared_ptr<C2StreamBufferTypeSetting::input> mInputFormat;
     // The memory usage flag of input buffer; should be BufferUsage::VIDEO_ENCODER.
