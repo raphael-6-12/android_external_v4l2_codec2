@@ -600,8 +600,11 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                          .withSetter(Setter<decltype(*mRequestKeyFrame)>::NonStrictValueWithNoDeps)
                          .build());
 
+    // The framework maps the client's key frame interval for the VIDEO domain only. Every HEIC
+    // image has to be a key frame.
     addParameter(DefineParam(mKeyFramePeriodUs, C2_PARAMKEY_SYNC_FRAME_INTERVAL)
-                         .withDefault(new C2StreamSyncFrameIntervalTuning::output(0u, 1000000))
+                         .withDefault(new C2StreamSyncFrameIntervalTuning::output(
+                                 0u, mHeic ? 0 : 1000000))
                          .withFields({C2F(mKeyFramePeriodUs, value).any()})
                          .withSetter(Setter<decltype(*mKeyFramePeriodUs)>::StrictValueWithNoDeps)
                          .build());
