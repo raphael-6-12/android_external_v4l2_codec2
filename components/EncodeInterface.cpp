@@ -431,6 +431,13 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                          .withConstValue(new C2ComponentKindSetting(C2Component::KIND_ENCODER))
                          .build());
 
+    // Without a domain the framework derives one from the raw video input and, for HEIC, does not
+    // pass the tile layout on to the client.
+    addParameter(DefineParam(mDomain, C2_PARAMKEY_COMPONENT_DOMAIN)
+                         .withConstValue(new C2ComponentDomainSetting(
+                                 mHeic ? C2Component::DOMAIN_IMAGE : C2Component::DOMAIN_VIDEO))
+                         .build());
+
     addParameter(DefineParam(mInputVisibleSize, C2_PARAMKEY_PICTURE_SIZE)
                          .withDefault(new C2StreamPictureSizeInfo::input(0u, 320, 240))
                          .withFields({
@@ -593,8 +600,11 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                          .withSetter(Setter<decltype(*mRequestKeyFrame)>::NonStrictValueWithNoDeps)
                          .build());
 
+    // The framework maps the client's key frame interval for the VIDEO domain only. Every HEIC
+    // image has to be a key frame.
     addParameter(DefineParam(mKeyFramePeriodUs, C2_PARAMKEY_SYNC_FRAME_INTERVAL)
-                         .withDefault(new C2StreamSyncFrameIntervalTuning::output(0u, 1000000))
+                         .withDefault(new C2StreamSyncFrameIntervalTuning::output(
+                                 0u, mHeic ? 0 : 1000000))
                          .withFields({C2F(mKeyFramePeriodUs, value).any()})
                          .withSetter(Setter<decltype(*mKeyFramePeriodUs)>::StrictValueWithNoDeps)
                          .build());
