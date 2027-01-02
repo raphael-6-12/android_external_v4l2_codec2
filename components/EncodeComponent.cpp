@@ -899,6 +899,16 @@ void EncodeComponent::onOutputBufferDone(size_t dataSize, int64_t timestamp, boo
         }
     }
 
+    // Venus pads H.264 frames with zero bytes. They aren't part of the NAL unit, and the software
+    // decoder (c2.android.avc.decoder) loses the following frames on them.
+    if (mInterface->getCodec() == VideoCodec::H264) {
+        C2ConstLinearBlock frame = buffer->dmabuf->share(offset, size, C2Fence());
+        C2ReadView view = frame.map().get();
+        if (view.error() == C2_OK) {
+            while (size > 1 && view.data()[size - 1] == 0) --size;
+        }
+    }
+
     C2ConstLinearBlock constBlock = buffer->dmabuf->share(offset, size, C2Fence());
     std::shared_ptr<C2Buffer> linearBuffer = C2Buffer::CreateLinearBuffer(std::move(constBlock));
     if (!linearBuffer) {
